@@ -1,3 +1,180 @@
+# Online Bookstore — SSED (AI316B) End-Semester Examination (Set A)
+
+Complete containerization, Kubernetes deployment, Prometheus monitoring, Grafana dashboarding, and HTTP 5xx alerting implementation for the **Online Bookstore** application.
+
+---
+
+## Live URLs & Container Registry Links
+
+| Component | URL / Reference |
+|---|---|
+| **Forked GitHub Repository** | https://github.com/animesh68/SSED-ESE-Set-A |
+| **Upstream Instructor Repository** | https://github.com/atindeRR/SSED-ESE-Set-A |
+| **Online Bookstore Frontend (NodePort)** | `http://localhost:30080` |
+| **Backend Metrics Endpoint** | `http://localhost:30080/metrics` (in-cluster: `http://backend.bookstore.svc.cluster.local:3000/metrics`) |
+| **Prometheus UI (NodePort)** | `http://localhost:30090` |
+| **Grafana UI (NodePort)** | `http://localhost:30030` |
+| **Backend Docker Hub Image** | https://hub.docker.com/r/grog68/bookstore-backend (`grog68/bookstore-backend:1.0.0`, `:latest`) |
+| **Frontend Docker Hub Image** | https://hub.docker.com/r/grog68/bookstore-frontend (`grog68/bookstore-frontend:1.0.0`, `:latest`) |
+
+---
+
+## Architecture & Repository Layout
+
+```text
+.
+├── backend/
+│   ├── Dockerfile                  # Optimized node:20-alpine production image (non-root USER node)
+│   ├── .dockerignore
+│   ├── package.json
+│   └── src/server.js               # Express REST API, PostgreSQL pool, prom-client /metrics, initDbWithRetry
+├── frontend/
+│   ├── Dockerfile                  # Multi-stage Vite build -> nginx:1.27-alpine runtime
+│   ├── .dockerignore
+│   ├── nginx.conf                  # Proxies /api/ and /metrics to http://backend:3000
+│   └── src/main.jsx                # React UI with container-safe VITE_API_URL handling
+├── k8s/
+│   ├── 00-namespace.yaml           # Namespace: bookstore
+│   ├── 01-configmap.yaml           # Non-sensitive config (POSTGRES_HOST, POSTGRES_DB, PORT)
+│   ├── 02-secret.yaml              # Database credentials (POSTGRES_USER, POSTGRES_PASSWORD)
+│   ├── 03-database-pvc.yaml        # 1Gi ReadWriteOnce PVC (postgres-pvc)
+│   ├── 04-database.yaml            # PostgreSQL Deployment + ClusterIP Service (postgres:5432)
+│   ├── 05-backend.yaml             # Backend Deployment (/health probes, limits) + ClusterIP Service (backend:3000)
+│   ├── 06-frontend.yaml            # Frontend Deployment (limits) + NodePort Service (30080)
+│   ├── 07-ingress.yaml             # Reference Ingress manifest (bookstore.local -> frontend:80)
+│   └── monitoring/
+│       ├── 00-namespace.yaml       # Namespace: monitoring
+│       ├── 01-prometheus-rbac.yaml # ServiceAccount + ClusterRole for node/cAdvisor scraping
+│       ├── 02-prometheus.yaml      # Prometheus Deployment + NodePort Service (30090)
+│       ├── 03-kube-state-metrics.yaml # kube-state-metrics Deployment + ClusterIP Service (8080)
+│       └── 04-grafana.yaml         # Grafana Secret, Deployment + NodePort Service (30030)
+├── prometheus/
+│   └── prometheus.yml              # Scrape config for bookstore-backend, cAdvisor, kube-state-metrics
+├── grafana/
+│   ├── provisioning/
+│   │   ├── datasources/prometheus.yaml
+│   │   ├── dashboards/dashboards.yaml
+│   │   └── alerting/bookstore-alerts.yaml
+│   ├── dashboards/online-bookstore-monitoring.json
+│   ├── online-bookstore-monitoring-export.json
+│   └── alerting-rule-export.json
+└── evidence/                       # Verification screenshots (Q1 & Q2)
+```
+
+---
+
+## Quick Reproduction Guide
+
+### 1. Build and Push Docker Images (Q1 Part A)
+
+```powershell
+docker build -t grog68/bookstore-backend:latest -t grog68/bookstore-backend:1.0.0 .\backend
+docker build -t grog68/bookstore-frontend:latest -t grog68/bookstore-frontend:1.0.0 .\frontend
+
+docker push grog68/bookstore-backend:latest
+docker push grog68/bookstore-backend:1.0.0
+docker push grog68/bookstore-frontend:latest
+docker push grog68/bookstore-frontend:1.0.0
+```
+
+### 2. Deploy the Application on Kubernetes (Q1 Part B)
+
+> **Security Note:** Template Secret manifests (`k8s/02-secret.yaml` and `k8s/monitoring/04-grafana.yaml`) use `"change-me"` placeholders. Update the values locally or create the Secrets via `kubectl create secret generic` before deploying.
+
+```powershell
+kubectl apply -f k8s/00-namespace.yaml
+kubectl apply -f k8s/01-configmap.yaml
+kubectl apply -f k8s/02-secret.yaml
+kubectl apply -f k8s/03-database-pvc.yaml
+kubectl apply -f k8s/04-database.yaml
+kubectl apply -f k8s/05-backend.yaml
+kubectl apply -f k8s/06-frontend.yaml
+kubectl apply -f k8s/07-ingress.yaml
+
+kubectl get pods,svc,pvc -n bookstore
+```
+
+**Verify application functionality:**
+- Open `http://localhost:30080` in a browser to view the book catalogue and place a demo order, or verify via CLI:
+  ```powershell
+  curl.exe -sS http://localhost:30080/api/books
+  curl.exe -sS -X POST http://localhost:30080/api/orders -H "Content-Type: application/json" -d '{\"bookIds\":[1]}'
+  ```
+
+### 3. Deploy Prometheus, kube-state-metrics, and Grafana (Q2 Parts A–C)
+
+```powershell
+kubectl apply -f k8s/monitoring/00-namespace.yaml
+
+kubectl create configmap prometheus-config -n monitoring `
+  --from-file=prometheus.yml=prometheus/prometheus.yml `
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl apply -f k8s/monitoring/01-prometheus-rbac.yaml
+kubectl apply -f k8s/monitoring/02-prometheus.yaml
+kubectl apply -f k8s/monitoring/03-kube-state-metrics.yaml
+
+kubectl create configmap grafana-datasources -n monitoring `
+  --from-file=prometheus.yaml=grafana/provisioning/datasources/prometheus.yaml `
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create configmap grafana-dashboards-provider -n monitoring `
+  --from-file=dashboards.yaml=grafana/provisioning/dashboards/dashboards.yaml `
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create configmap grafana-dashboards -n monitoring `
+  --from-file=online-bookstore-monitoring.json=grafana/dashboards/online-bookstore-monitoring.json `
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl create configmap grafana-alerting -n monitoring `
+  --from-file=bookstore-alerts.yaml=grafana/provisioning/alerting/bookstore-alerts.yaml `
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl apply -f k8s/monitoring/04-grafana.yaml
+kubectl get pods,svc -n monitoring
+```
+
+### 4. PromQL Queries & Explanations
+
+1. **HTTP Request Rate:**
+   ```promql
+   sum(rate(http_requests_total[5m]))
+   ```
+   Computes the per-second rate of HTTP requests over a 5-minute window across all methods, routes, and status codes, summed into a single request-per-second figure.
+
+2. **HTTP Requests Grouped by Status Code:**
+   ```promql
+   sum by (status_code) (http_requests_total)
+   ```
+   Aggregates total cumulative requests handled by the backend grouped by HTTP response status (`200`, `201`, `500`, etc.).
+
+3. **Container CPU Usage in `bookstore` Namespace:**
+   ```promql
+   sum(rate(container_cpu_usage_seconds_total{namespace="bookstore", container!="", container!="POD"}[5m]))
+   ```
+   Measures total CPU cores/second consumed by containers in the `bookstore` namespace. *(Note: On Docker Desktop `docker://` with WSL2, kubelet cAdvisor emits pod-level series with `container=""`, so `sum(rate(container_cpu_usage_seconds_total{namespace="bookstore"}[5m]))` or `sum by (pod) (...)` returns the active pod CPU usage.)*
+
+### 5. Grafana Dashboard & 5xx Alerting Verification
+
+- **Grafana Login:** `http://localhost:30030` (Credentials defined in Kubernetes Secret `grafana-admin-secret` in `monitoring`).
+- **Dashboard:** **Online Bookstore Monitoring** (`grafana/online-bookstore-monitoring-export.json`) with 4 panels:
+  1. HTTP Request Rate Over Time
+  2. HTTP Requests Grouped by Status Code
+  3. Backend CPU Usage (`cAdvisor` + `process_cpu_seconds_total`)
+  4. Backend Pod Readiness (`kube_pod_status_ready` via `kube-state-metrics`)
+- **Alert Rule:** **High HTTP 5xx Error Rate (>5%)** (`grafana/alerting-rule-export.json`)
+  - Evaluates every `30s`, triggers after `2m` (`for: 2m`) when:
+    ```promql
+    ((sum(rate(http_requests_total{status_code=~"5.."}[5m])) or vector(0)) / clamp_min(sum(rate(http_requests_total[5m])), 0.1)) * 100 > 5
+    ```
+  - **False-Alert Prevention:** `clamp_min(..., 0.1)` enforces a minimum-traffic floor (`0.1` req/s) so idle periods or isolated single errors do not cross 5%, and `or vector(0)` + `noDataState: OK` keeps the rule in `Normal` state when no 5xx metrics exist.
+  - **Controlled Test:** Trigger real HTTP `500` responses without polluting the `books` table using an invalid numeric price:
+    ```powershell
+    for ($i=1; $i -le 35; $i++) { curl.exe -s -o NUL -X POST http://localhost:30080/api/books -H "Content-Type: application/json" -d '{\"title\":\"AlertTest\",\"author\":\"Test\",\"price\":\"invalid\"}' }
+    ```
+
+---
+
 # SET A — ESE Question Paper SSED (AI316B)
 
 ## Task: Deployment of Fullstack Applications in Kubernetes
